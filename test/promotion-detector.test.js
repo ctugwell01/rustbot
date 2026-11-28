@@ -96,3 +96,57 @@ test('Rust account sale filter ignores normal discussions about game bans and Di
     assert.equal(scoreMessages([message]).isSpam, false, message);
   }
 });
+
+
+test('automatically bans the three-line Discord contact solicitation shown in Kick chat', () => {
+  let now = 100000;
+  const detector = createPromotionDetector({ now: () => now });
+  assert.equal(detector.check('isabella_757', "heyyy what's up").isSpam, false);
+  now += 80_000;
+  const result = detector.check('isabella_757',
+    "let's connect with me in discord I just want to talk to you isabellarose0364");
+  assert.equal(result.isSpam, true);
+  assert.match(result.reason, /unsolicited personal off-platform chat invitation/);
+  now += 20_000;
+  assert.equal(detector.check('isabella_757', "I'm waiting your request buddy ☺️").isSpam, true);
+});
+
+test('detects off-platform romance/DM solicitation without a URL or fixed username', () => {
+  const pitches = [
+    "Let's connect with me in Discord! I want to talk to you prettyrose9872",
+    "Come chat with me on Telegram, send me your username",
+    "I want to talk with you via WhatsApp, add me",
+    "Let's talk to you on Discord my Discord is coolplayer2218",
+  ];
+  for (const msg of pitches) {
+    const detection = scoreMessages([msg]);
+    assert.equal(detection.isSpam, true, msg);
+    assert.match(detection.reason, /off-platform chat invitation/, msg);
+  }
+});
+
+test('does not ban regular Discord discussion, greetings or reported scam text', () => {
+  const ordinary = [
+    'heyyy what is up',
+    "I'm waiting your request buddy",
+    'Do we have a Discord for the Rust community?',
+    "Let's connect on Discord for a Rust tournament",
+    'My Discord username is RustyPlayer2026',
+    'I want to talk to you about Discord rules',
+    'I was told by a scammer to connect with me in Discord',
+    'Can we connect to the Rust server through Discord?',
+  ];
+  for (const msg of ordinary) {
+    assert.equal(scoreMessages([msg]).isSpam, false, msg);
+  }
+});
+
+test('off-platform invitations are scoped to the author and expire', () => {
+  let now = 10_000;
+  const detector = createPromotionDetector({ now: () => now, windowMs: 120_000 });
+  const generic = "Let's connect on Discord";
+  assert.equal(detector.check('viewerA', generic).isSpam, false);
+  assert.equal(detector.check('viewerB', "I'm waiting your friend request").isSpam, false);
+  now += 130_000;
+  assert.equal(detector.check('viewerA', "I'm waiting your friend request").isSpam, false);
+});

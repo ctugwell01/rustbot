@@ -36,8 +36,18 @@ function getSignals(message) {
   // 'Add me up on Discord', 'DM me on Discord', and similar contact requests.
   const directContact = /\b(?:add|dm|message|contact|hit|reach|find|ping)\s+(?:me|us)\s+(?:(?:up|back)\s+)?(?:(?:on|via|at|through)\s+)?(?:my\s+)?(?:discord|telegram|whatsapp|instagram|tg)\b/.test(text);
   const socialPlatform = /\b(?:discord|telegram|whatsapp|instagram|tg)\b/.test(text);
+  // Detect bots trying to take a viewer off Kick to a personal account.
+  // Require both a chat invitation and a *personal* contact cue to avoid banning
+  // ordinary discussion of the stream's Discord community.
+  const isDescribingScam = /\b(?:scammer|spammer|phishing|spam bot)\b/.test(text) &&
+    /\b(?:told|said|asked|sent|posted|messaged|warned)\b/.test(text);
+  const offPlatformChatInvite = !isDescribingScam &&
+    /\b(?:connect|chat|talk)\b.{0,65}\b(?:on|in|via|through|over)\s+(?:discord|telegram|whatsapp|instagram)\b/.test(text) &&
+    (/\b(?:with me|to me|with you|to you|my (?:discord|telegram|whatsapp|instagram)|friend request|add me|send me)\b/.test(text) ||
+      /\b(?:discord|telegram|whatsapp|instagram)\b.{0,110}\b[a-z][a-z0-9._-]{3,}\d{2,}\b/.test(text));
+
   const askToChat = /\b(?:let's|lets)\s+(?:chat|connect|talk)\b|\b(?:dm|message|contact)\s+me\b/.test(text);
-  return { rustAccountSale, offer, strongPromotion, community, growth, targets, earnings, directContact, socialPlatform, askToChat };
+  return { rustAccountSale, offer, strongPromotion, community, growth, targets, earnings, directContact, socialPlatform, askToChat, offPlatformChatInvite };
 }
 
 function scoreMessages(messages) {
@@ -57,6 +67,7 @@ function scoreMessages(messages) {
   }
   if (has('earnings')) { score += 2; reasons.push('stream earnings claim'); }
   if (has('directContact')) { score += 4; reasons.push('off-platform contact request'); }
+  if (has('offPlatformChatInvite')) { score += 4; reasons.push('unsolicited personal off-platform chat invitation'); }
   else if (has('socialPlatform') && has('askToChat') && (has('growth') || has('offer'))) {
     score += 2;
     reasons.push('off-platform sales follow-up');

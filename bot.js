@@ -1087,7 +1087,7 @@ async function processMessage(data) {
     if (spamBansInProgress.has(userKey) || (recentSpamBans.get(userKey) || 0) > Date.now()) return;
     spamBansInProgress.add(userKey);
     try {
-      const reason = promotion.isSpam ? 'Unsolicited stream promotion' : 'Spam';
+      const reason = promotion.isSpam ? (promotion.reason || 'Unsolicited promotion') : 'Spam';
       const banned = await banUser(username, data.id || data.message_id || null, reason);
       if (banned) {
         recentSpamBans.set(userKey, Date.now() + 5 * 60 * 1000);
