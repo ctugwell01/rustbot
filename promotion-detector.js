@@ -39,7 +39,9 @@ function getSignals(message) {
   // Detect bots trying to take a viewer off Kick to a personal account.
   // Require both a chat invitation and a *personal* contact cue to avoid banning
   // ordinary discussion of the stream's Discord community.
-  const offPlatformChatInvite =
+  const isDescribingScam = /\b(?:scammer|spammer|phishing|spam bot)\b/.test(text) &&
+    /\b(?:told|said|asked|sent|posted|messaged|warned)\b/.test(text);
+  const offPlatformChatInvite = !isDescribingScam &&
     /\b(?:connect|chat|talk)\b.{0,65}\b(?:on|in|via|through|over)\s+(?:discord|telegram|whatsapp|instagram)\b/.test(text) &&
     (/\b(?:with me|to me|with you|to you|my (?:discord|telegram|whatsapp|instagram)|friend request|add me|send me)\b/.test(text) ||
       /\b(?:discord|telegram|whatsapp|instagram)\b.{0,110}\b[a-z][a-z0-9._-]{3,}\d{2,}\b/.test(text));
