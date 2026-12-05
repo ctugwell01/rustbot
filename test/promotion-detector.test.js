@@ -150,3 +150,91 @@ test('off-platform invitations are scoped to the author and expire', () => {
   now += 130_000;
   assert.equal(detector.check('viewerA', "I'm waiting your friend request").isSpam, false);
 });
+
+
+test('catches havirew60 multi-message stream growth referral and tracks both promotional messages', () => {
+  let time = 100_000;
+  const detector = createPromotionDetector({ now: () => time });
+  assert.equal(detector.check('havirew60', 'Yo bro!', 'greeting-msg').isSpam, false);
+  time += 10_000;
+  const pitch = detector.check('havirew60',
+    "Yo bro, your stream has serious potential! I'd love to connect you with someone who helps small streamers grow.",
+    'pitch-msg');
+  assert.equal(pitch.isSpam, false, 'one ambiguous growth introduction alone should not cause an automatic ban');
+  assert.equal(pitch.score, 2);
+
+  time += 15_000;
+  const second = detector.check('havirew60', 'Add BRUCEGREN on Discord and say RAYO SENT YOU', 'referral-msg');
+  assert.equal(second.isSpam, true);
+  assert.match(second.reason, /third-party streamer growth referral pitch/);
+  assert.match(second.reason, /third-party social contact request/);
+  assert.match(second.reason, /name-drop\/referral instruction/);
+  assert.deepEqual(second.suspiciousMessageIds, ['pitch-msg', 'referral-msg'],
+    'only promotional messages should be removed, not the initial greeting');
+});
+
+test('direct third-party Discord referral is an immediate ban candidate without the growth pitch', () => {
+  const pitches = [
+    'Add BRUCEGREN on Discord and say RAYO SENT YOU',
+    'DM GROWTHGURU on Telegram and tell them LISA sent you',
+    'Message coach_rust on WhatsApp and mention RAY referred you',
+    'Contact marketing.pro on Instagram and say ROB sent you',
+  ];
+  for (const message of pitches) {
+    const result = scoreMessages([message]);
+    assert.equal(result.isSpam, true, message);
+    assert.match(result.reason, /third-party social contact request/);
+    assert.match(result.reason, /name-drop\/referral instruction/);
+  }
+});
+
+test('growth introduction followed by third-party Discord contact is spam even without referral code', () => {
+  let time = 2000;
+  const detector = createPromotionDetector({ now: () => time });
+  assert.equal(detector.check('offerer',
+    "I'd love to introduce you to a coach who helps streams grow").isSpam, false);
+  time += 1000;
+  const result = detector.check('offerer', 'Add helpfulcoach on Discord to get started');
+  assert.equal(result.isSpam, true);
+  assert.match(result.reason, /third-party streamer growth referral pitch/);
+});
+
+test('does not punish BagpipeJesus server-cost discussion or ordinary Discord activity', () => {
+  const legitimate = [
+    '$15 to join a server from multiple accounts adds up quick',
+    'I really feel like it is just money',
+    'We need to find more players for this server',
+    'Your stream has serious potential!',
+    "I'd love to connect you with someone who plays Rust",
+    'Add BRUCEGREN on Discord for the Rust tournament',
+    'Say I sent you, he is in our clan',
+    'Hey mate, can you explain the Discord server rules?',
+    'I saw someone saying RAYO sent you in chat',
+    'A scammer told me to add BRUCEGREN on Discord and say RAYO SENT YOU',
+  ];
+  for (const message of legitimate) {
+    assert.equal(scoreMessages([message]).isSpam, false, message);
+  }
+});
+
+test('does not combine another viewers message or old growth pitches into a ban', () => {
+  let time = 200_000;
+  const detector = createPromotionDetector({ now: () => time, windowMs: 120_000 });
+  const intro = "I'd love to connect you with someone who helps small streamers grow";
+  assert.equal(detector.check('personA', intro).isSpam, false);
+  assert.equal(detector.check('personB', 'Add BRUCEGREN on Discord').isSpam, false);
+  time += 120_001;
+  assert.equal(detector.check('personA', 'Add BRUCEGREN on Discord').isSpam, false,
+    'previous pitch must expire after two minutes');
+});
+
+test('ordinary Discord contact and standalone referral mentions are below auto-ban threshold', () => {
+  const samples = [
+    'Add friend123 on Discord',
+    'DM rustbuddy on Telegram',
+    'Say RAYO sent you',
+    'Tell them RAYO referred you',
+    "I'd love to connect you with someone who helps small streamers grow",
+  ];
+  for (const message of samples) assert.equal(scoreMessages([message]).isSpam, false, message);
+});
