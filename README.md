@@ -205,4 +205,17 @@ The bot responds only to explicit prompts, not every message. Its existing Arena
 
 This is a friendly conversational assistant, not a Discord administrator or a substitute for staff. It cannot change server permissions, jail players, or inspect game/Discord server state. It shouldn't invent official rules, population figures or staff decisions. Questions and up to six recent dialogue messages per member and channel are sent to Groq for a response. Conversations are stored in memory and reset on a bot restart. Messages do not include private DMs. A per-user eight-second cooldown, 700-character input limit, and a small concurrent-request limit help prevent API abuse. Replies disable Discord mentions.
 
-If replies fail: confirm the Railway rustbot service has GROQ_API_KEY configured, the Groq API works, and the bot has View Channel/Send Messages/Read Message History and Message Content Intent enabled. Check deploy logs for "Arena AI chat failed" (without posting secret tokens). Groq API usage may have provider limits or charges; monitor the existing provider account. 
+If replies fail: confirm the Railway rustbot service has GROQ_API_KEY configured, the Groq API works, and the bot has View Channel/Send Messages/Read Message History and Message Content Intent enabled. Check deploy logs for "Arena AI chat failed" (without posting secret tokens). Groq API usage may have provider limits or charges; monitor the existing provider account.
+
+
+## Kick: third-party Discord growth/referral spam
+
+SheepSync's Kick moderation detector blocks unsolicited **growth-coach referrals** that move viewers to third-party Discord/Telegram/etc accounts. It looks for strong combinations, not individual usernames or an arbitrary mention of growth:
+
+- "I'd love to connect you with someone who helps small streamers grow" is a weak cue, not an automatic ban on its own.
+- "Add [username] on Discord and say [referrer] sent you" is a strong two-cue message that can trigger the existing automatic Kick ban process immediately.
+- A growth referral pitch followed by "Add [username] on Discord" from the **same person within two minutes** also triggers that process.
+- Only associated promotional messages are selected for deletion; harmless greetings are not selected.
+- Legitimate discussion about server prices (for example "$15 to join a server from multiple accounts adds up quick"), Discord communities, Rust teammates, or reports quoting a scam remain below the automatic-ban threshold.
+
+The bot uses its existing Kick moderation token with moderation:ban; this does **not** change Arena Discord moderation. A match attempts to remove the associated posts and ban the untrusted Kick sender. The actual outcome depends on Kick's moderation API and is recorded in Railway logs. This logic does not retroactively ban past chat messages.
