@@ -1081,14 +1081,20 @@ async function processMessage(data) {
 
   // Use context across recent messages to detect growth scams that evade
   // the original literal regexes. Never let a mere follow bypass moderation.
-  const promotion = isVIP ? null : promotionDetector.check(username, content);
+  const currentMessageId = data.id || data.message_id || null;
+  const promotion = isVIP ? null : promotionDetector.check(username, content, currentMessageId);
   if (!isVIP && (isSpamAdvanced(content) || promotion.isSpam)) {
     const userKey = username.toLowerCase();
     if (spamBansInProgress.has(userKey) || (recentSpamBans.get(userKey) || 0) > Date.now()) return;
     spamBansInProgress.add(userKey);
     try {
       const reason = promotion.isSpam ? (promotion.reason || 'Unsolicited promotion') : 'Spam';
-      const banned = await banUser(username, data.id || data.message_id || null, reason);
+      // When a scam uses two messages, remove earlier promotional lines too,
+      // but never delete innocent greetings or chat from other users.
+      const earlierScamMessages = [...new Set(promotion?.suspiciousMessageIds || [])]
+        .filter(id => id && id !== currentMessageId);
+      for (const id of earlierScamMessages) await deleteMessage(id);
+      const banned = await banUser(username, currentMessageId, reason);
       if (banned) {
         recentSpamBans.set(userKey, Date.now() + 5 * 60 * 1000);
         if (recentSpamBans.size > 1000) recentSpamBans.delete(recentSpamBans.keys().next().value);

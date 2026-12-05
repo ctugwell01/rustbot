@@ -46,8 +46,18 @@ function getSignals(message) {
     (/\b(?:with me|to me|with you|to you|my (?:discord|telegram|whatsapp|instagram)|friend request|add me|send me)\b/.test(text) ||
       /\b(?:discord|telegram|whatsapp|instagram)\b.{0,110}\b[a-z][a-z0-9._-]{3,}\d{2,}\b/.test(text));
 
+  // Third-party "growth coach" referrals are a different spam technique from
+  // "add ME on Discord": they send viewers to a named contact and referral code.
+  // An ordinary mention of Discord or stream growth alone must not cause a ban.
+  // Don't auto-ban a viewer quoting the script to warn the streamer.
+  const thirdPartyGrowthPitch = !isDescribingScam &&
+    /\b(?:connect|introduce|put)\s+(?:you|u)\s+(?:with|in\s+touch\s+with|to)\s+(?:someone|(?:a|an)\s+(?:friend|person|guy|team|coach|expert))\b.{0,105}\b(?:streamers?|streams?|channels?|creators?|followers?|viewers?|grow(?:th|ing)?|promot(?:e|ion)|audience)\b/.test(text);
+  const thirdPartySocialContact = !isDescribingScam &&
+    /\b(?:add|dm|message|contact|reach(?:\s+out)?\s+to)\s+@?[a-z][a-z0-9._-]{2,32}\s+(?:on|via|at|through)\s+(?:discord|telegram|whatsapp|instagram|tg)\b/.test(text);
+  const referralInstruction = !isDescribingScam &&
+    /\b(?:say|mention|tell\s+(?:him|her|them))\s+["']?@?[a-z][a-z0-9._-]{1,32}\s+(?:sent|referred)\s+(?:you|u|me)\b/.test(text);
   const askToChat = /\b(?:let's|lets)\s+(?:chat|connect|talk)\b|\b(?:dm|message|contact)\s+me\b/.test(text);
-  return { rustAccountSale, offer, strongPromotion, community, growth, targets, earnings, directContact, socialPlatform, askToChat, offPlatformChatInvite };
+  return { rustAccountSale, offer, strongPromotion, community, growth, targets, earnings, directContact, socialPlatform, askToChat, offPlatformChatInvite, thirdPartyGrowthPitch, thirdPartySocialContact, referralInstruction };
 }
 
 function scoreMessages(messages) {
@@ -68,6 +78,12 @@ function scoreMessages(messages) {
   if (has('earnings')) { score += 2; reasons.push('stream earnings claim'); }
   if (has('directContact')) { score += 4; reasons.push('off-platform contact request'); }
   if (has('offPlatformChatInvite')) { score += 4; reasons.push('unsolicited personal off-platform chat invitation'); }
+  // A third-party contact + referral code is strong enough on its own.
+  // A growth-coach pitch plus a third-party contact across the same sender's
+  // recent messages is also strong enough. Each cue alone stays below threshold.
+  if (has('thirdPartyGrowthPitch')) { score += 2; reasons.push('third-party streamer growth referral pitch'); }
+  if (has('thirdPartySocialContact')) { score += 2; reasons.push('third-party social contact request'); }
+  if (has('referralInstruction')) { score += 2; reasons.push('name-drop/referral instruction'); }
   else if (has('socialPlatform') && has('askToChat') && (has('growth') || has('offer'))) {
     score += 2;
     reasons.push('off-platform sales follow-up');
@@ -78,19 +94,31 @@ function scoreMessages(messages) {
 function createPromotionDetector({ windowMs = WINDOW_MS, maxUsers = MAX_USERS, now = Date.now } = {}) {
   const recentByUser = new Map();
   return {
-    check(username, message) {
+    check(username, message, messageId = null) {
       const key = String(username || '').toLowerCase();
       if (!key || !String(message || '').trim()) return { isSpam: false, score: 0, reason: '' };
       const time = now();
       const previous = recentByUser.get(key) || [];
       const recent = previous.filter(item => time - item.time <= windowMs);
-      recent.push({ time, text: message });
+      recent.push({ time, text: message, messageId });
       if (recent.length > MAX_MESSAGES) recent.splice(0, recent.length - MAX_MESSAGES);
       // Map insertion-order eviction bounds memory even if new usernames never return.
       recentByUser.delete(key);
       recentByUser.set(key, recent);
       if (recentByUser.size > maxUsers) recentByUser.delete(recentByUser.keys().next().value);
-      return scoreMessages(recent.map(item => item.text));
+      const result = scoreMessages(recent.map(item => item.text));
+      if (!result.isSpam) return result;
+      // Preserve IDs of promotional messages from this same author so the
+      // caller can remove the entire two-message pitch, not just the final
+      // referral line. Ordinary greetings are intentionally excluded.
+      const suspiciousMessageIds = recent.filter(item => {
+        if (!item.messageId) return false;
+        const signals = getSignals(item.text);
+        return signals.thirdPartyGrowthPitch || signals.thirdPartySocialContact ||
+          signals.referralInstruction || signals.offPlatformChatInvite ||
+          signals.directContact || signals.rustAccountSale || signals.offer;
+      }).map(item => item.messageId);
+      return { ...result, suspiciousMessageIds };
     },
   };
 }
