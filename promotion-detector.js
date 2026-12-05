@@ -94,19 +94,31 @@ function scoreMessages(messages) {
 function createPromotionDetector({ windowMs = WINDOW_MS, maxUsers = MAX_USERS, now = Date.now } = {}) {
   const recentByUser = new Map();
   return {
-    check(username, message) {
+    check(username, message, messageId = null) {
       const key = String(username || '').toLowerCase();
       if (!key || !String(message || '').trim()) return { isSpam: false, score: 0, reason: '' };
       const time = now();
       const previous = recentByUser.get(key) || [];
       const recent = previous.filter(item => time - item.time <= windowMs);
-      recent.push({ time, text: message });
+      recent.push({ time, text: message, messageId });
       if (recent.length > MAX_MESSAGES) recent.splice(0, recent.length - MAX_MESSAGES);
       // Map insertion-order eviction bounds memory even if new usernames never return.
       recentByUser.delete(key);
       recentByUser.set(key, recent);
       if (recentByUser.size > maxUsers) recentByUser.delete(recentByUser.keys().next().value);
-      return scoreMessages(recent.map(item => item.text));
+      const result = scoreMessages(recent.map(item => item.text));
+      if (!result.isSpam) return result;
+      // Preserve IDs of promotional messages from this same author so the
+      // caller can remove the entire two-message pitch, not just the final
+      // referral line. Ordinary greetings are intentionally excluded.
+      const suspiciousMessageIds = recent.filter(item => {
+        if (!item.messageId) return false;
+        const signals = getSignals(item.text);
+        return signals.thirdPartyGrowthPitch || signals.thirdPartySocialContact ||
+          signals.referralInstruction || signals.offPlatformChatInvite ||
+          signals.directContact || signals.rustAccountSale || signals.offer;
+      }).map(item => item.messageId);
+      return { ...result, suspiciousMessageIds };
     },
   };
 }
