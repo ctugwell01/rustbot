@@ -23,6 +23,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const { createPromotionDetector } = require('./promotion-detector');
 const { createFollowWelcomeManager } = require('./kick-welcomes');
+const { createKickMessageDeduper, createKickHealthMonitor } = require('./kick-reliability');
 
 // ─────────────────────────────────────────
 //  MEMORY SYSTEM
@@ -156,7 +157,11 @@ async function saveModTokens(t) {
 }
 
 async function getModToken() {
-  if (!modTokens) return null;
+  if (!modTokens) {
+    void kickHealth.failure('kick-mod-auth',
+      'Kick moderation authorisation is missing. Re-authorise SheepSyncBot at https://rustbot-production.up.railway.app/mod-auth').catch(() => {});
+    return null;
+  }
   if (Date.now() > modTokens.expires_at - 60000) {
     try {
       const r = await fetch(KICK_MOD.tokenUrl, {
@@ -173,8 +178,15 @@ async function getModToken() {
       if (data.access_token) {
         await saveModTokens({ ...data, expires_at: Date.now() + data.expires_in * 1000 });
         console.log('🔄 Mod tokens refreshed');
+      } else {
+        console.warn('Kick moderation token refresh was rejected');
       }
     } catch(e) { console.error('Mod token refresh failed:', e.message); }
+  }
+  if (modTokens.expires_at <= Date.now()) {
+    void kickHealth.failure('kick-mod-auth',
+      'Kick moderation token has expired. Re-authorise SheepSyncBot at https://rustbot-production.up.railway.app/mod-auth').catch(() => {});
+    return null;
   }
   return modTokens?.access_token;
 }
@@ -191,6 +203,19 @@ const cooldowns = new Map();
 const greeted = new Set();
 const returning = new Set();
 const followWelcomeManager = createFollowWelcomeManager();
+const kickMessageDeduper = createKickMessageDeduper();
+const kickHealth = createKickHealthMonitor({
+  notify: async ({ kind, message }) => {
+    try {
+      const discord = require('./discord');
+      if (typeof discord.notifyHealthAlert !== 'function') return false;
+      return await discord.notifyHealthAlert(kind, message);
+    } catch (error) {
+      console.warn('Kick health alert delivery failed:', error.message);
+      return false;
+    }
+  },
+});
 let streamStartTime = null;
 
 // Raid detection
@@ -348,6 +373,8 @@ async function refreshTokens() {
     }
     console.error('❌ Refresh failed — clearing tokens, re-auth required:', data);
     tokens = null;
+    void kickHealth.failure('kick-chat-auth',
+      'Main Kick chat token refresh was rejected. Re-authorise at https://rustbot-production.up.railway.app/').catch(() => {});
     isRefreshing = false;
     // Notify via Discord so you don't need to check Railway URL
     try {
@@ -358,17 +385,30 @@ async function refreshTokens() {
     return false;
   } catch(e) {
     console.error('❌ Refresh error:', e.message);
+    if (tokens?.expires_at <= Date.now()) {
+      void kickHealth.failure('kick-chat-auth',
+        'Kick chat token refresh failed and the token is expired. Re-authorise at https://rustbot-production.up.railway.app/').catch(() => {});
+    }
     isRefreshing = false;
     return false;
   }
 }
 
 async function getToken() {
-  if (!tokens) return null;
+  if (!tokens) {
+    void kickHealth.failure('kick-chat-auth',
+      'Main Kick chat authorisation is unavailable. Re-authorise at https://rustbot-production.up.railway.app/').catch(() => {});
+    return null;
+  }
   const timeLeft = tokens.expires_at - Date.now();
   if (timeLeft < 300000) { // Refresh if less than 5 mins left
     console.log(`⏱️ Token expires in ${Math.floor(timeLeft/60000)} mins — refreshing...`);
     await refreshTokens();
+  }
+  if (tokens?.expires_at <= Date.now()) {
+    void kickHealth.failure('kick-chat-auth',
+      'Main Kick chat token has expired. Re-authorise at https://rustbot-production.up.railway.app/').catch(() => {});
+    return null;
   }
   return tokens?.access_token;
 }
@@ -417,6 +457,10 @@ async function sendChatMessage(message, replyTo = null) {
       console.log(`💬 Sent: ${trimmed}`);
     } else {
       console.error('❌ Send failed:', data);
+      if (res.status !== 401) {
+        void kickHealth.failure('kick-chat-send-failed',
+          'Kick rejected a bot chat reply (HTTP ' + res.status + '). Check chat authorisation and Railway logs.').catch(() => {});
+      }
       if (res.status === 401) {
         console.log('🔄 Token unauthorized — forcing refresh...');
         const oldTokens = tokens; // Keep old tokens for refresh
@@ -431,14 +475,22 @@ async function sendChatMessage(message, replyTo = null) {
               body: JSON.stringify({ broadcaster_user_id: parseInt(CONFIG.broadcasterId), content: trimmed, type: 'user' }),
             });
             if (retryRes.ok) console.log(`💬 Sent (retry): ${trimmed}`);
-            else console.error('❌ Retry failed');
+            else {
+              console.error('❌ Retry failed');
+              void kickHealth.failure('kick-chat-send-failed',
+                'Kick chat reply retry failed after refreshing the token. Check Railway logs.').catch(() => {});
+            }
           } catch(e) {}
         } else {
           console.log('⚠️ Token refresh failed — visit Railway URL to re-auth');
         }
       }
     }
-  } catch(e) { console.error('❌ Send error:', e.message); }
+  } catch(e) {
+    console.error('❌ Send error:', e.message);
+    void kickHealth.failure('kick-chat-send-failed',
+      'Kick chat reply failed unexpectedly. Check network and Railway logs.').catch(() => {});
+  }
 }
 
 // ─────────────────────────────────────────
@@ -807,6 +859,8 @@ async function banUser(username, messageId = null, reason = 'Spam') {
     const modToken = await getModToken();
     if (!modToken) {
       console.error(`❌ Cannot ban ${username}: no moderation token. Visit /mod-auth while logged into SheepSyncBot.`);
+      await kickHealth.failure('kick-ban-failed',
+        'Kick ban request failed because moderation authorisation is missing. Check /mod-auth.');
       return false;
     }
 
@@ -814,6 +868,8 @@ async function banUser(username, messageId = null, reason = 'Spam') {
     const userId = await lookupUserId(username, modToken);
     if (!userId) {
       console.error(`❌ Cannot ban ${username}: could not resolve a Kick user_id`);
+      await kickHealth.failure('kick-ban-failed',
+        'Kick ban request failed because the target user ID could not be resolved. Check Railway logs.');
       return false;
     }
 
@@ -845,12 +901,16 @@ async function banUser(username, messageId = null, reason = 'Spam') {
     }
 
     console.error(`❌ Ban API failed → ${res.status}: ${typeof data === 'string' ? data : JSON.stringify(data)}`);
+    await kickHealth.failure('kick-ban-failed',
+      'Kick rejected a moderation ban request (HTTP ' + res.status + '). Check SheepSyncBot moderator permissions and /mod-auth.');
     if (res.status === 400) {
       console.error(`⚠️ Kick rejected the moderation request. Make sure /mod-auth was authorized as SheepSyncBot, SheepSyncBot is a moderator in ${CONFIG.channelSlug}, and the token includes moderation:ban.`);
     }
     return false;
   } catch(e) {
     console.error('❌ Ban error:', e.message);
+    await kickHealth.failure('kick-ban-failed',
+      'Kick moderation ban request failed unexpectedly. Check Railway logs and /mod-auth.');
     return false;
   }
 }
@@ -983,6 +1043,11 @@ VIEWER TREATMENT:
 Keep responses SHORT — max 2 sentences. Be hype, use gamer lingo.`;
 
 async function askClaude(q) {
+  if (!GROQ_API_KEY) {
+    await kickHealth.aiFailure();
+    console.warn('Groq API key missing: no Kick AI reply');
+    return null;
+  }
   try {
     const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
       method: 'POST',
@@ -997,9 +1062,20 @@ async function askClaude(q) {
       }),
     });
     const data = await res.json();
-    if (!res.ok) { console.error('❌ Groq:', res.status, JSON.stringify(data)); return null; }
-    return data.choices?.[0]?.message?.content?.trim() || null;
-  } catch(e) { console.error('❌ Groq error:', e.message); return null; }
+    if (!res.ok) {
+      console.error('❌ Groq:', res.status, JSON.stringify(data));
+      await kickHealth.aiFailure();
+      return null;
+    }
+    const answer = data.choices?.[0]?.message?.content?.trim();
+    if (!answer) { await kickHealth.aiFailure(); return null; }
+    kickHealth.aiSuccess();
+    return answer;
+  } catch(e) {
+    console.error('❌ Groq error:', e.message);
+    await kickHealth.aiFailure();
+    return null;
+  }
 }
 
 function isCD(u) { const l = cooldowns.get(u); return l && Date.now() - l < CONFIG.cooldownSeconds * 1000; }
@@ -1035,6 +1111,13 @@ const userIdCache = {};
 
 async function processMessage(data) {
   const username = data.sender?.username || '';
+  // Both Pusher and Kick's signed webhook may deliver the same chat message.
+  // Use the Kick message ID, NOT its text. Reserve before any awaits or
+  // moderation so identical events can never trigger two replies or bans.
+  if (username && !kickMessageDeduper.shouldProcess(data.id || data.message_id)) {
+    console.log('🔁 Duplicate Kick chat event ignored');
+    return;
+  }
   lastChatActivity = Date.now();
   // Cache user ID from sender data (different Kick event shapes use id or user_id)
   const senderUserId = data.sender?.user_id || data.sender?.id;
@@ -1618,12 +1701,16 @@ function connectToKick() {
       else console.log(`💜 Duplicate or invalid Pusher follow welcome skipped: ${followerName}`);
     }
   });
-  pusher.connection.bind('connected', () => console.log('✅ Pusher connected!'));
-  pusher.connection.bind('disconnected', () => console.log('⚠️ Pusher disconnected...'));
-  pusher.connection.bind('state_change', states => console.log(`📡 Pusher state: ${states.previous} -> ${states.current}`));
+  pusher.connection.bind('connected', () => { console.log('✅ Pusher connected!'); kickHealth.connectionState('connected'); });
+  pusher.connection.bind('disconnected', () => { console.log('⚠️ Pusher disconnected...'); kickHealth.connectionState('disconnected'); });
+  pusher.connection.bind('state_change', states => { console.log(`📡 Pusher state: ${states.previous} -> ${states.current}`); kickHealth.connectionState(states.current); });
   pusher.connection.bind('error', err => console.error('❌ Pusher error:', JSON.stringify({type: err?.type, error: err?.error?.message || err?.error?.data || err?.error || err?.message})));
   chatRoom.bind('pusher:subscription_succeeded', () => console.log('✅ Kick chatroom subscription confirmed'));
-  chatRoom.bind('pusher:subscription_error', err => console.error('❌ Kick chat subscription failed:', JSON.stringify(err)));
+  chatRoom.bind('pusher:subscription_error', err => {
+    console.error('❌ Kick chat subscription failed:', JSON.stringify(err));
+    void kickHealth.failure('kick-chat-subscription',
+      'Kick chatroom Pusher subscription failed. Chat commands may not arrive; check Railway logs.').catch(() => {});
+  });
 
   // Live detection via Pusher with debounce to prevent duplicates
   const liveChannel = pusher.subscribe(`channel.${CONFIG.channelSlug}`);
@@ -1664,6 +1751,8 @@ function connectToKick() {
       // A quiet chat is normal. Reconnecting a healthy socket every 10 minutes
       // disrupts subscriptions and can cause commands to go missing.
       const state = pusher.connection.state;
+      kickHealth.connectionState(state);
+      await kickHealth.checkConnection();
       if (state === 'connected' || state === 'connecting') return;
       console.warn(`⚠️ Watchdog: Pusher connection is ${state} — reconnecting...`);
       try {
@@ -1671,6 +1760,14 @@ function connectToKick() {
       } catch(e) { console.error('Watchdog reconnect error:', e.message); }
     }, 5 * 60 * 1000); // Check every 5 mins
   }
+
+  // Health checks run more frequently than the reconnect watchdog. Alert
+  // only after a sustained outage, not when the channel is naturally quiet.
+  setInterval(() => {
+    kickHealth.connectionState(pusher.connection.state);
+    void kickHealth.checkConnection().catch(e =>
+      console.warn('Kick connection health check failed:', e.message));
+  }, 60 * 1000);
 
   // Live detection via Pusher + poll backup with correct Kick API endpoint
   // Use !golive in chat to manually trigger if needed
@@ -2055,7 +2152,16 @@ app.listen(PORT, () => {
     }, 1500);
   } else {
     console.log('⚠️ No moderation token — visit /mod-auth while logged into SheepSyncBot');
+    void kickHealth.failure('kick-mod-auth',
+      'Kick moderation authorisation is missing. Re-authorise SheepSyncBot at https://rustbot-production.up.railway.app/mod-auth').catch(() => {});
   }
+
+  // Refresh/check moderation authorisation even when no bans have been attempted.
+  // A token could otherwise silently expire between moderation incidents.
+  setInterval(() => {
+    void getModToken().catch(error =>
+      console.error('Periodic Kick moderation token check failed:', error.message));
+  }, 5 * 60 * 1000);
 
   connectToKick();
 

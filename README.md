@@ -232,3 +232,23 @@ Kick follow greetings from both Pusher and signed webhooks now use one shared we
 - The change affects **Kick follow chat greetings only**. Discord welcomes, subscription/gift alerts, moderation rules and chatbot commands are unchanged. Existing webhook follow notifications to Discord are unaffected.
 
 Tests cover follower deduplication, distinct messages, rotation refills, username validation and memory limits.
+
+## Kick reliability: duplicate chat protection and private health alerts
+
+Kick delivers chat through Pusher and signed webhooks. SheepSync now processes each Kick message ID only once within ten minutes, protecting moderator actions, AI replies and chatter memory against duplicate deliveries. Different message IDs are not dropped even if they contain identical text. The in-memory cache resets after a Railway restart.
+
+SheepSync now reports **actionable reliability issues** to the Arena Discord private moderation log channel, or when inaccessible/not private, by DM to the Arena Discord owner. It never sends health alerts to a public Discord channel.
+
+- A sustained Pusher disconnect of at least two minutes triggers an alert, with a recovery message on reconnect. A quiet but connected chat never triggers an alert.
+
+- Missing/expired main Kick chat authorisation, expired moderation authorisation, Pusher chatroom subscription failures and failed Kick outbound chat or ban requests produce a private staff warning with re-authorisation instructions when relevant.
+
+- Three consecutive failed AI replies trigger an alert, followed by a recovery alert when AI works again.
+
+- Repeated warnings of the same kind are rate-limited to once every 30 minutes. Alert payloads contain no tokens, raw API responses or raw viewer messages.
+
+- The default staff channel is the existing 5HeadNN's Arena moderation log. Optional KICK_HEALTH_CHANNEL_ID selects another private channel within that guild. The bot checks that @everyone cannot view it and SheepSync can send there; otherwise it attempts a private owner DM.
+
+- Alert delivery needs Discord bot connectivity. Railway logs remain the source of truth if Discord is unavailable or owner DMs are disabled.
+
+No additional API keys are required. This does not alter scam detection thresholds, Kick ban decisions, follower welcomes or Arena Discord chat replies.
