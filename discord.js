@@ -5,7 +5,7 @@
 
 require('dotenv').config();
 const { Client, GatewayIntentBits, EmbedBuilder, PermissionFlagsBits } = require('discord.js');
-const { GAMING_GUILD_ID, handleGamingMessage } = require('./gaming-moderation');
+const { GAMING_GUILD_ID, MOD_LOG_CHANNEL_ID, handleGamingMessage } = require('./gaming-moderation');
 const { handleArenaChat } = require('./arena-chat');
 const Anthropic = require('@anthropic-ai/sdk');
 
@@ -33,6 +33,83 @@ const cooldowns = new Map();
 let generalChannel = null;
 let liveMessageSent = false;
 const conversationHistory = new Map();
+
+const pendingHealthAlerts = [];
+const MAX_PENDING_HEALTH_ALERTS = 10;
+
+// Health notices are private only; never leak token/auth problems to a public
+// Discord channel. Prefer Arena's existing staff moderation log, otherwise
+// try a private DM to the Arena owner. Never @everyone or ping staff.
+async function sendPrivateHealthAlert(kind, detail) {
+  const guild = client.guilds.cache.get(GAMING_GUILD_ID);
+  if (!guild) {
+    console.warn('Kick health alert: Arena Discord guild is unavailable');
+    return false;
+  }
+  const configuredChannelId = process.env.KICK_HEALTH_CHANNEL_ID || MOD_LOG_CHANNEL_ID;
+  let channel = guild.channels.cache.get(configuredChannelId);
+  if (!channel) {
+    try { channel = await guild.channels.fetch(configuredChannelId); }
+    catch (_) { /* Fall back to owner DM below. */ }
+  }
+  const everyoneRole = guild.roles.everyone;
+  if (channel?.isTextBased?.() && typeof channel.send === 'function' &&
+      everyoneRole && typeof channel.permissionsFor === 'function') {
+    try {
+      const publicPermissions = channel.permissionsFor(everyoneRole);
+      const botPermissions = channel.permissionsFor(client.user);
+      const privateChannel = publicPermissions &&
+        !publicPermissions.has(PermissionFlagsBits.ViewChannel);
+      const canSend = botPermissions &&
+        botPermissions.has(PermissionFlagsBits.ViewChannel) &&
+        botPermissions.has(PermissionFlagsBits.SendMessages);
+      if (privateChannel && canSend) {
+        await channel.send({
+          content: '⚠️ **SheepSync Kick health: ' + kind + '**\n' + detail,
+          allowedMentions: { parse: [] },
+        });
+        console.log('🔔 Private Kick health alert delivered to Arena staff channel');
+        return true;
+      }
+      console.warn('Kick health alert: configured channel not private or bot cannot send');
+    } catch (error) {
+      console.warn('Kick health alert channel delivery failed:', error.message);
+    }
+  }
+
+  // Owner DMs are still private; do not send an alert to #general as fallback.
+  try {
+    const owner = await client.users.fetch(guild.ownerId);
+    await owner.send({
+      content: '⚠️ SheepSync Kick health (' + kind + '): ' + detail,
+      allowedMentions: { parse: [] },
+    });
+    console.log('🔔 Private Kick health alert delivered by owner DM');
+    return true;
+  } catch (error) {
+    console.warn('Kick health alert could not be delivered privately:', error.message);
+    return false;
+  }
+}
+
+async function notifyHealthAlert(kind, detail) {
+  const safeKind = String(kind || 'issue').replace(/[^a-z0-9-]/gi, '').slice(0, 45);
+  const safeDetail = String(detail || 'Check Railway logs.').slice(0, 450);
+  if (!client.isReady()) {
+    if (pendingHealthAlerts.length >= MAX_PENDING_HEALTH_ALERTS) pendingHealthAlerts.shift();
+    pendingHealthAlerts.push([safeKind, safeDetail]);
+    return true; // Reserved for delivery after Discord becomes ready.
+  }
+  return sendPrivateHealthAlert(safeKind, safeDetail);
+}
+
+async function flushPendingHealthAlerts() {
+  while (pendingHealthAlerts.length) {
+    const [kind, detail] = pendingHealthAlerts.shift();
+    await sendPrivateHealthAlert(kind, detail);
+  }
+}
+
 
 // ─────────────────────────────────────────
 //  DISCORD MEMORY
@@ -237,6 +314,7 @@ client.once('ready', async () => {
     ? `✅ Gaming Discord connected: ${gamingGuild.name} (${GAMING_GUILD_ID})`
     : `⚠️ Gaming Discord NOT joined (${GAMING_GUILD_ID}) — check bot invitation`);
   loadDiscordMemory();
+  void flushPendingHealthAlerts().catch(error => console.error('Kick health alert queue error:', error.message));
 
   // Find channels
   const guild = client.guilds.cache.get(CONFIG.guildId);
@@ -538,4 +616,4 @@ async function postClip(username, clipUrl) {
   } catch(e) { console.error('Clip post error:', e.message); }
 }
 
-module.exports = { announceGoLive, alertSniper, postClip };
+module.exports = { announceGoLive, alertSniper, postClip, notifyHealthAlert };
