@@ -6,7 +6,7 @@
   "scripts": {
     "start": "node bot.js",
     "test": "node --test",
-    "check": "node --check bot.js && node --check discord.js"
+    "check": "node --check bot.js && node --check discord.js && node --check kick-welcomes.js"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.24.0",
