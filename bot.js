@@ -22,6 +22,7 @@ const express = require('express');
 const crypto = require('crypto');
 const fs = require('fs');
 const { createPromotionDetector } = require('./promotion-detector');
+const { createFollowWelcomeManager } = require('./kick-welcomes');
 
 // ─────────────────────────────────────────
 //  MEMORY SYSTEM
@@ -189,6 +190,7 @@ let lastRailwaySave = 0;
 const cooldowns = new Map();
 const greeted = new Set();
 const returning = new Set();
+const followWelcomeManager = createFollowWelcomeManager();
 let streamStartTime = null;
 
 // Raid detection
@@ -1611,16 +1613,9 @@ function connectToKick() {
     if (eventName.includes('Follow') || eventName.includes('follow')) {
       const followerName = data?.user?.username || data?.username || data?.followed_by || 'someone';
       console.log(`💜 New follower: ${followerName}`);
-      const followResponses = [
-        `@${followerName} welcome to the EvilSheep gang! 🐑 you're one of us now`,
-        `@${followerName} just followed — smart move lad, pull up a chair`,
-        `@${followerName} has joined the EvilSheep gang 🐑 stand sprayers only from here`,
-        `@${followerName} welcome in! don't ask about the monitor refresh rate`,
-        `@${followerName} followed — another one lost to the most sus Rust channel on Kick`,
-        `oi oi @${followerName} welcome to the gang, grab some spray cans on the way in 🐑`,
-      ];
-      const msg = followResponses[Math.floor(Math.random() * followResponses.length)];
-      sendChatMessage(msg).catch(console.error);
+      const msg = followWelcomeManager.next(followerName);
+      if (msg) sendChatMessage(msg).catch(console.error);
+      else console.log(`💜 Duplicate or invalid Pusher follow welcome skipped: ${followerName}`);
     }
   });
   pusher.connection.bind('connected', () => console.log('✅ Pusher connected!'));
@@ -1960,15 +1955,9 @@ app.post('/kick-webhook', async (req, res) => {
     else if (eventType === 'channel.followed') {
       const follower = body.follower?.username || 'Someone';
       console.log(`💜 Webhook follow: ${follower}`);
-      const followResponses = [
-        `@${follower} welcome to the EvilSheep gang! 🐑 you're one of us now`,
-        `@${follower} just followed — smart move lad, pull up a chair`,
-        `@${follower} has joined the EvilSheep gang 🐑 stand sprayers only from here`,
-        `@${follower} welcome in! don't ask about the monitor refresh rate`,
-        `oi oi @${follower} welcome to the gang, grab some spray cans on the way in 🐑`,
-      ];
-      const msg = followResponses[Math.floor(Math.random() * followResponses.length)];
-      await sendChatMessage(msg);
+      const msg = followWelcomeManager.next(follower);
+      if (msg) await sendChatMessage(msg);
+      else console.log(`💜 Duplicate or invalid webhook follow welcome skipped: ${follower}`);
       try { const d = require('./discord'); if (d.notifyFollow) d.notifyFollow(follower).catch(console.error); } catch(e) {}
     }
 
