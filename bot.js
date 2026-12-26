@@ -457,6 +457,10 @@ async function sendChatMessage(message, replyTo = null) {
       console.log(`💬 Sent: ${trimmed}`);
     } else {
       console.error('❌ Send failed:', data);
+      if (res.status !== 401) {
+        void kickHealth.failure('kick-chat-send-failed',
+          'Kick rejected a bot chat reply (HTTP ' + res.status + '). Check chat authorisation and Railway logs.').catch(() => {});
+      }
       if (res.status === 401) {
         console.log('🔄 Token unauthorized — forcing refresh...');
         const oldTokens = tokens; // Keep old tokens for refresh
@@ -471,14 +475,22 @@ async function sendChatMessage(message, replyTo = null) {
               body: JSON.stringify({ broadcaster_user_id: parseInt(CONFIG.broadcasterId), content: trimmed, type: 'user' }),
             });
             if (retryRes.ok) console.log(`💬 Sent (retry): ${trimmed}`);
-            else console.error('❌ Retry failed');
+            else {
+              console.error('❌ Retry failed');
+              void kickHealth.failure('kick-chat-send-failed',
+                'Kick chat reply retry failed after refreshing the token. Check Railway logs.').catch(() => {});
+            }
           } catch(e) {}
         } else {
           console.log('⚠️ Token refresh failed — visit Railway URL to re-auth');
         }
       }
     }
-  } catch(e) { console.error('❌ Send error:', e.message); }
+  } catch(e) {
+    console.error('❌ Send error:', e.message);
+    void kickHealth.failure('kick-chat-send-failed',
+      'Kick chat reply failed unexpectedly. Check network and Railway logs.').catch(() => {});
+  }
 }
 
 // ─────────────────────────────────────────
@@ -1694,7 +1706,11 @@ function connectToKick() {
   pusher.connection.bind('state_change', states => { console.log(`📡 Pusher state: ${states.previous} -> ${states.current}`); kickHealth.connectionState(states.current); });
   pusher.connection.bind('error', err => console.error('❌ Pusher error:', JSON.stringify({type: err?.type, error: err?.error?.message || err?.error?.data || err?.error || err?.message})));
   chatRoom.bind('pusher:subscription_succeeded', () => console.log('✅ Kick chatroom subscription confirmed'));
-  chatRoom.bind('pusher:subscription_error', err => console.error('❌ Kick chat subscription failed:', JSON.stringify(err)));
+  chatRoom.bind('pusher:subscription_error', err => {
+    console.error('❌ Kick chat subscription failed:', JSON.stringify(err));
+    void kickHealth.failure('kick-chat-subscription',
+      'Kick chatroom Pusher subscription failed. Chat commands may not arrive; check Railway logs.').catch(() => {});
+  });
 
   // Live detection via Pusher with debounce to prevent duplicates
   const liveChannel = pusher.subscribe(`channel.${CONFIG.channelSlug}`);
@@ -2136,7 +2152,16 @@ app.listen(PORT, () => {
     }, 1500);
   } else {
     console.log('⚠️ No moderation token — visit /mod-auth while logged into SheepSyncBot');
+    void kickHealth.failure('kick-mod-auth',
+      'Kick moderation authorisation is missing. Re-authorise SheepSyncBot at https://rustbot-production.up.railway.app/mod-auth').catch(() => {});
   }
+
+  // Refresh/check moderation authorisation even when no bans have been attempted.
+  // A token could otherwise silently expire between moderation incidents.
+  setInterval(() => {
+    void getModToken().catch(error =>
+      console.error('Periodic Kick moderation token check failed:', error.message));
+  }, 5 * 60 * 1000);
 
   connectToKick();
 
