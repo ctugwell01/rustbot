@@ -219,3 +219,16 @@ SheepSync's Kick moderation detector blocks unsolicited **growth-coach referrals
 - Legitimate discussion about server prices (for example "$15 to join a server from multiple accounts adds up quick"), Discord communities, Rust teammates, or reports quoting a scam remain below the automatic-ban threshold.
 
 The bot uses its existing Kick moderation token with moderation:ban; this does **not** change Arena Discord moderation. A match attempts to remove the associated posts and ban the untrusted Kick sender. The actual outcome depends on Kick's moderation API and is recorded in Railway logs. This logic does not retroactively ban past chat messages.
+
+
+## Kick follow welcomes: variety and duplicate protection
+
+Kick follow greetings from both Pusher and signed webhooks now use one shared welcome manager in kick-welcomes.js, rather than two separate randomly picked lists. There are 16 short, friendly and cheeky greetings; the stale monitor refresh-rate catchphrase is no longer in the rotation.
+
+- A shuffle-bag rotates through all messages before reusing one, with no immediate duplicate across rotation cycles.
+- A follower is only greeted once within 24 hours (case-insensitive username), so Pusher/webhook duplicates and retries do not trigger extra chat messages.
+- Invalid usernames such as "someone", @everyone and URLs are never inserted into chat greetings.
+- The welcome history is bounded in memory and resets if the Railway bot process restarts. This is not persistent follow-tracking across deployments.
+- The change affects **Kick follow chat greetings only**. Discord welcomes, subscription/gift alerts, moderation rules and chatbot commands are unchanged. Existing webhook follow notifications to Discord are unaffected.
+
+Tests cover follower deduplication, distinct messages, rotation refills, username validation and memory limits.
